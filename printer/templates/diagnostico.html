@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Diagnóstico Profundo MX11</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+</head>
+<body class="bg-light p-4">
+
+<div class="container max-w-sm">
+    <h3 class="mb-3 text-danger">Escáner de Firmware MX11</h3>
+    <p>Vamos a leer qué canales reales tiene tu impresora y si exige contraseña.</p>
+    
+    <button id="btnScan" class="btn btn-warning w-100 mb-3 fw-bold">1. Escanear Impresora</button>
+    
+    <div class="card bg-dark text-success font-monospace small">
+        <div class="card-body" id="pantallaLog" style="height: 400px; overflow-y: auto;">
+            Esperando conexión...<br>
+        </div>
+    </div>
+</div>
+
+<script>
+    const btnScan = document.getElementById('btnScan');
+    const logDiv = document.getElementById('pantallaLog');
+
+    function log(texto, color = "text-success") {
+        logDiv.innerHTML += `<span class="${color}">> ${texto}</span><br>`;
+        logDiv.scrollTop = logDiv.scrollHeight;
+    }
+
+    btnScan.addEventListener('click', async () => {
+        try {
+            log("Abriendo ventana de Bluetooth...", "text-warning");
+            const device = await navigator.bluetooth.requestDevice({
+                acceptAllDevices: true,
+                optionalServices: [
+                    "0000ae30-0000-1000-8000-00805f9b34fb", // FunPrint Clásico
+                    "0000ff00-0000-1000-8000-00805f9b34fb", // Alternativo A
+                    "0000af30-0000-1000-8000-00805f9b34fb", // Alternativo B
+                    "e7810a71-73ae-499d-8c15-faa9aef0c3f2"  // Alternativo C
+                ]
+            });
+
+            log(`Conectando a ${device.name}...`, "text-warning");
+            const server = await device.gatt.connect();
+            log("¡Conectado! Leyendo servicios internos...", "text-info");
+
+            const services = await server.getPrimaryServices();
+            
+            for (const service of services) {
+                log(`\nSERVICIO: ${service.uuid}`, "text-white");
+                const characteristics = await service.getCharacteristics();
+                
+                for (const char of characteristics) {
+                    let props = [];
+                    if (char.properties.read) props.push('LEER');
+                    if (char.properties.write) props.push('ESCRIBIR');
+                    if (char.properties.writeWithoutResponse) props.push('ESCRIBIR_SR');
+                    if (char.properties.notify) props.push('NOTIFICAR');
+                    
+                    log(` - CANAL: ${char.uuid.split('-')[0]} [${props.join(', ')}]`, "text-warning");
+
+                    // Si encontramos un canal de Notificación, lo escuchamos a ver si pide contraseña
+                    if (char.properties.notify) {
+                        log(`   Activando escucha en ${char.uuid.split('-')[0]}...`, "text-info");
+                        await char.startNotifications();
+                        char.addEventListener('characteristicvaluechanged', (e) => {
+                            const value = new Uint8Array(e.target.value.buffer);
+                            log(`   [!] LA IMPRESORA HABLÓ: ${Array.from(value).map(b => b.toString(16).padStart(2, '0')).join(' ')}`, "text-danger fw-bold");
+                        });
+                    }
+                }
+            }
+            
+            log("\n=== ESCANEO FINALIZADO ===", "text-white");
+
+        } catch (error) {
+            log(`ERROR: ${error.message}`, "text-danger");
+        }
+    });
+</script>
+</body>
+</html>

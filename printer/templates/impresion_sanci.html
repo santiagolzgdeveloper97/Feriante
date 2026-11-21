@@ -1,0 +1,46 @@
+<button id="print-btn" data-url="{% url 'receipt_payload' order.id %}">
+  Connect & Print Receipt
+</button>
+<p id="status"></p>
+
+<script>
+const SERVICE_UUID = '0000ae30-0000-1000-8000-00805f9b34fb';
+const WRITE_CHAR_UUID = '0000ae01-0000-1000-8000-00805f9b34fb';
+
+document.getElementById('print-btn').addEventListener('click', async (e) => {
+  const status = document.getElementById('status');
+  const payloadUrl = e.target.dataset.url;
+
+  try {
+    status.textContent = 'Fetching receipt data...';
+    const response = await fetch(payloadUrl);
+    const buffer = await response.arrayBuffer();
+    const data = new Uint8Array(buffer);
+
+    status.textContent = 'Select your SC-MP0853 printer...';
+    // Filters by the Fun Print service UUID so any compatible model appears
+    const device = await navigator.bluetooth.requestDevice({
+      filters: [{ services: [SERVICE_UUID] }]
+    });
+
+    status.textContent = 'Connecting...';
+    const server = await device.gatt.connect();
+    const service = await server.getPrimaryService(SERVICE_UUID);
+    const characteristic = await service.getCharacteristic(WRITE_CHAR_UUID);
+
+    status.textContent = 'Printing...';
+    const CHUNK_SIZE = 20; // Safe default BLE MTU
+    for (let i = 0; i < data.length; i += CHUNK_SIZE) {
+      const chunk = data.slice(i, i + CHUNK_SIZE);
+      await characteristic.writeValueWithoutResponse(chunk);
+      // Small delay prevents buffer overflow on the printer's MCU
+      await new Promise(resolve => setTimeout(resolve, 15));
+    }
+
+    status.textContent = 'Done!';
+  } catch (err) {
+    console.error(err);
+    status.textContent = `Error: ${err.message}`;
+  }
+});
+</script>

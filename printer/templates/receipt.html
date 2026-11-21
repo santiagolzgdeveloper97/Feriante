@@ -1,0 +1,415 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Punto de Venta - Ferias</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
+</head>
+<body class="bg-light p-3">
+
+<div class="container max-w-sm text-center">
+    <h3 class="mb-3 text-dark">App Ventas - Ferias</h3>
+    
+    <!-- PASO 1: CONEXIÓN BLUETOOTH -->
+    <div class="card mb-3 shadow-sm">
+        <div class="card-body py-2">
+            <button id="btnConnect" class="btn btn-outline-primary w-100 fw-bold">
+                1. Vincular Impresora (Sanci)
+            </button>
+            <div id="status" class="mt-1 fw-bold text-secondary small">Buscando memoria...</div>
+        </div>
+    </div>
+
+    <!-- PASO 2: TIPO DE VENTA -->
+    <div class="row g-2 mb-3">
+        <div class="col-6">
+            <button class="btn btn-warning w-100 fw-bold h-100 py-3" data-bs-toggle="modal" data-bs-target="#modalVentaRapida">
+                ⚡ Venta<br>Rápida
+            </button>
+        </div>
+        <div class="col-6">
+            <button class="btn btn-info w-100 fw-bold h-100 py-3 text-white" data-bs-toggle="modal" data-bs-target="#modalVentaDetallada">
+                🛒 Venta<br>Detallada
+            </button>
+        </div>
+    </div>
+
+    <!-- PREVISUALIZACIÓN DEL TICKET -->
+    <div class="card mb-3 shadow-sm text-start">
+        <div class="card-body">
+            <label class="form-label fw-bold text-muted small">Previsualización del Ticket:</label>
+            <textarea id="receiptText" class="form-control mb-3" rows="8" style="font-family: monospace; font-size: 14px;">Genera una venta para previsualizar el ticket aquí...</textarea>
+
+            <button id="btnPrint" class="btn btn-success w-100 fw-bold py-3 fs-5" disabled>
+                🖨️ Imprimir Ticket
+            </button>
+        </div>
+    </div>
+
+    <canvas id="renderCanvas" width="384" style="display: none; background: white;"></canvas>
+</div>
+
+<!-- ================= MODALES (POPUPS) ================= -->
+
+<!-- Modal: Venta Rápida -->
+<div class="modal fade" id="modalVentaRapida" tabindex="-1">
+    <div class="modal-dialog modal-dialog-centered">
+        <div class="modal-content">
+            <div class="modal-header bg-warning">
+                <h5 class="modal-title fw-bold">⚡ Venta Rápida</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+            </div>
+            <div class="modal-body">
+                <label class="form-label fw-bold">Monto Total a Cobrar (S/):</label>
+                <input type="number" id="inputMontoRapido" class="form-control form-control-lg text-center fs-3" placeholder="0.00" step="0.10">
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancelar</button>
+                <button type="button" class="btn btn-warning fw-bold" id="btnGenerarRapida" data-bs-dismiss="modal">Armar Ticket</button>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- Modal: Venta Detallada -->
+<div class="modal fade" id="modalVentaDetallada" tabindex="-1">
+    <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable">
+        <div class="modal-content">
+            <div class="modal-header bg-info text-white">
+                <h5 class="modal-title fw-bold">🛒 Seleccionar Productos</h5>
+                <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
+            </div>
+            <div class="modal-body">
+                <input type="text" id="buscadorProductos" class="form-control mb-3" placeholder="🔍 Buscar producto...">
+                
+                <!-- Contenedor dinámico del inventario -->
+                <div id="listaProductos" class="list-group">
+                    <!-- JS inyectará los productos aquí -->
+                </div>
+            </div>
+            <div class="modal-footer justify-content-between">
+                <span class="fw-bold fs-5">Total: S/ <span id="totalDetallada">0.00</span></span>
+                <button type="button" class="btn btn-info text-white fw-bold" id="btnGenerarDetallada" data-bs-dismiss="modal">Armar Ticket</button>
+            </div>
+        </div>
+    </div>
+</div>
+
+
+<script>
+    // ==========================================
+    // 1. LÓGICA DE INVENTARIO Y CARRITO
+    // ==========================================
+    
+    // Este arreglo luego lo puedes inyectar desde Django con un JSON
+    const inventario = [
+        { id: 1, nombre: "Collar Táctico", precio: 15.00 },
+        { id: 2, nombre: "Placa QR Grabada", precio: 30.00 },
+        { id: 3, nombre: "Midi Chakana", precio: 15.00 },
+        { id: 4, nombre: "Diablada", precio: 13.00 },
+        { id: 5, nombre: "Torito", precio: 25.00 },
+        { id: 6, nombre: "Joyero Caja Diablada", precio: 35.00 }
+    ];
+
+    let carrito = {}; // Guardará { id_producto: cantidad }
+
+    // Renderizar inventario en el modal
+    function renderizarInventario(filtro = "") {
+        const lista = document.getElementById('listaProductos');
+        lista.innerHTML = "";
+        
+        inventario.forEach(prod => {
+            if(prod.nombre.toLowerCase().includes(filtro.toLowerCase())) {
+                const cantidadActual = carrito[prod.id] || 0;
+                
+                lista.innerHTML += `
+                    <div class="list-group-item d-flex justify-content-between align-items-center p-2">
+                        <div>
+                            <h6 class="mb-0 fw-bold">${prod.nombre}</h6>
+                            <small class="text-muted">S/ ${prod.precio.toFixed(2)}</small>
+                        </div>
+                        <div class="d-flex align-items-center">
+                            <button class="btn btn-sm btn-outline-danger px-2" onclick="modificarCarrito(${prod.id}, -1)">-</button>
+                            <span class="mx-3 fw-bold fs-5 w-20px text-center">${cantidadActual}</span>
+                            <button class="btn btn-sm btn-outline-success px-2" onclick="modificarCarrito(${prod.id}, 1)">+</button>
+                        </div>
+                    </div>
+                `;
+            }
+        });
+        actualizarTotalCarrito();
+    }
+
+    function modificarCarrito(id, cantidad) {
+        if(!carrito[id]) carrito[id] = 0;
+        carrito[id] += cantidad;
+        if(carrito[id] < 0) carrito[id] = 0; // No permitir negativos
+        renderizarInventario(document.getElementById('buscadorProductos').value);
+    }
+
+    function actualizarTotalCarrito() {
+        let total = 0;
+        inventario.forEach(prod => {
+            if(carrito[prod.id]) {
+                total += carrito[prod.id] * prod.precio;
+            }
+        });
+        document.getElementById('totalDetallada').innerText = total.toFixed(2);
+    }
+
+    // Buscador en tiempo real
+    document.getElementById('buscadorProductos').addEventListener('input', (e) => {
+        renderizarInventario(e.target.value);
+    });
+
+    // Inicializar lista al abrir la página
+    renderizarInventario();
+
+    // ==========================================
+    // 2. GENERADOR DE TICKETS (AUTO-FORMATO)
+    // ==========================================
+    
+    // Función que arma el texto cuadrado (Máximo 32 caracteres de ancho)
+    function formatearTicket(items, tipo) {
+        let texto = "FERIA AGRICOLA 2026\n";
+        texto += "--------------------------------\n";
+        
+        let total = 0;
+        
+        items.forEach(item => {
+            const subtotal = item.precio * item.cantidad;
+            total += subtotal;
+            
+            // Lógica para encuadrar a 32 caracteres exactos:
+            // Ej: "2x Collar Táctico       S/ 30.00"
+            const cantStr = `${item.cantidad}x `; // 3 a 4 caracteres
+            const maxNombreLen = 17; // Dejamos 17 letras para el nombre
+            
+            let nombreStr = item.nombre;
+            if(nombreStr.length > maxNombreLen) nombreStr = nombreStr.substring(0, maxNombreLen);
+            nombreStr = nombreStr.padEnd(maxNombreLen, ' '); // Rellenar con espacios
+            
+            const precioStr = ` S/ ${subtotal.toFixed(2).padStart(6, ' ')}`; // 11 caracteres
+            
+            texto += cantStr + nombreStr + precioStr + "\n";
+        });
+        
+        texto += "--------------------------------\n";
+        texto += "TOTAL:".padEnd(21, ' ') + `S/ ${total.toFixed(2).padStart(6, ' ')}\n`;
+        texto += "================================\n";
+        texto += "¡Gracias por su compra!";
+        
+        return texto;
+    }
+
+    // Acción: Generar Venta Rápida
+    document.getElementById('btnGenerarRapida').addEventListener('click', () => {
+        const monto = parseFloat(document.getElementById('inputMontoRapido').value);
+        if(isNaN(monto) || monto <= 0) return alert("Ingrese un monto válido");
+        
+        const itemRapido = [{ cantidad: 1, nombre: "Venta General", precio: monto }];
+        document.getElementById('receiptText').value = formatearTicket(itemRapido, "RAPIDA");
+        
+        // Limpiar input
+        document.getElementById('inputMontoRapido').value = "";
+    });
+
+    // Acción: Generar Venta Detallada
+    document.getElementById('btnGenerarDetallada').addEventListener('click', () => {
+        const itemsComprados = [];
+        inventario.forEach(prod => {
+            if(carrito[prod.id] > 0) {
+                itemsComprados.push({
+                    cantidad: carrito[prod.id],
+                    nombre: prod.nombre,
+                    precio: prod.precio
+                });
+            }
+        });
+        
+        if(itemsComprados.length === 0) return alert("No seleccionaste ningún producto");
+        
+        document.getElementById('receiptText').value = formatearTicket(itemsComprados, "DETALLADA");
+        
+        // Limpiar carrito para el siguiente cliente
+        carrito = {};
+        renderizarInventario();
+    });
+
+    // ==========================================
+    // 3. LÓGICA BLUETOOTH Sanci (SIN CAMBIOS)
+    // ==========================================
+    const SERVICE_UUID = '0000ae30-0000-1000-8000-00805f9b34fb';
+    const WRITE_CHAR_UUID = '0000ae01-0000-1000-8000-00805f9b34fb';
+    let bluetoothDevice = null;
+    let writeCharacteristic = null;
+    const btnConnect = document.getElementById('btnConnect');
+    const btnPrint = document.getElementById('btnPrint');
+    const statusDiv = document.getElementById('status');
+    const canvas = document.getElementById('renderCanvas');
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+
+    const CRC8_TABLE = [
+        0x00, 0x07, 0x0e, 0x09, 0x1c, 0x1b, 0x12, 0x15, 0x38, 0x3f, 0x36, 0x31, 0x24, 0x23, 0x2a, 0x2d,
+        0x70, 0x77, 0x7e, 0x79, 0x6c, 0x6b, 0x62, 0x65, 0x48, 0x4f, 0x46, 0x41, 0x54, 0x53, 0x5a, 0x5d,
+        0xe0, 0xe7, 0xee, 0xe9, 0xfc, 0xfb, 0xf2, 0xf5, 0xd8, 0xdf, 0xd6, 0xd1, 0xc4, 0xc3, 0xca, 0xcd,
+        0x90, 0x97, 0x9e, 0x99, 0x8c, 0x8b, 0x82, 0x85, 0xa8, 0xaf, 0xa6, 0xa1, 0xb4, 0xb3, 0xba, 0xbd,
+        0xc7, 0xc0, 0xc9, 0xce, 0xdb, 0xdc, 0xd5, 0xd2, 0xff, 0xf8, 0xf1, 0xf6, 0xe3, 0xe4, 0xed, 0xea,
+        0xb7, 0xb0, 0xb9, 0xbe, 0xab, 0xac, 0xa5, 0xa2, 0x8f, 0x88, 0x81, 0x86, 0x93, 0x94, 0x9d, 0x9a,
+        0x27, 0x20, 0x29, 0x2e, 0x3b, 0x3c, 0x35, 0x32, 0x1f, 0x18, 0x11, 0x16, 0x03, 0x04, 0x0d, 0x0a,
+        0x57, 0x50, 0x59, 0x5e, 0x4b, 0x4c, 0x45, 0x42, 0x6f, 0x68, 0x61, 0x66, 0x73, 0x74, 0x7d, 0x7a,
+        0x89, 0x8e, 0x87, 0x80, 0x95, 0x92, 0x9b, 0x9c, 0xb1, 0xb6, 0xbf, 0xb8, 0xad, 0xaa, 0xa3, 0xa4,
+        0xf9, 0xfe, 0xf7, 0xf0, 0xe5, 0xe2, 0xeb, 0xec, 0xc1, 0xc6, 0xcf, 0xc8, 0xdd, 0xda, 0xd3, 0xd4,
+        0x69, 0x6e, 0x67, 0x60, 0x75, 0x72, 0x7b, 0x7c, 0x51, 0x56, 0x5f, 0x58, 0x4d, 0x4a, 0x43, 0x44,
+        0x19, 0x1e, 0x17, 0x10, 0x05, 0x02, 0x0b, 0x0c, 0x21, 0x26, 0x2f, 0x28, 0x3d, 0x3a, 0x33, 0x34,
+        0x4e, 0x49, 0x40, 0x47, 0x52, 0x55, 0x5c, 0x5b, 0x76, 0x71, 0x78, 0x7f, 0x6a, 0x6d, 0x64, 0x63,
+        0x3e, 0x39, 0x30, 0x37, 0x22, 0x25, 0x2c, 0x2b, 0x06, 0x01, 0x08, 0x0f, 0x1a, 0x1d, 0x14, 0x13,
+        0xae, 0xa9, 0xa0, 0xa7, 0xb2, 0xb5, 0xbc, 0xbb, 0x96, 0x91, 0x98, 0x9f, 0x8a, 0x8d, 0x84, 0x83,
+        0xde, 0xd9, 0xd0, 0xd7, 0xc2, 0xc5, 0xcc, 0xcb, 0xe6, 0xe1, 0xe8, 0xef, 0xfa, 0xfd, 0xf4, 0xf3
+    ];
+
+    function calcCrc8(dataArray) {
+        let crc = 0;
+        for (let i = 0; i < dataArray.length; i++) crc = CRC8_TABLE[(crc ^ dataArray[i]) & 0xFF];
+        return crc;
+    }
+
+    function buildPacket(cmd, payloadArray) {
+        const length = payloadArray.length;
+        const header = [0x51, 0x78, cmd, 0x00, length & 0xFF, (length >> 8) & 0xFF];
+        const crc = calcCrc8(payloadArray);
+        const packet = new Uint8Array(header.length + payloadArray.length + 2);
+        packet.set(header, 0);
+        packet.set(payloadArray, header.length);
+        packet[packet.length - 2] = crc;
+        packet[packet.length - 1] = 0xFF; 
+        return packet;
+    }
+
+    window.addEventListener('load', async () => {
+        if (navigator.bluetooth && navigator.bluetooth.getDevices) {
+            try {
+                const devices = await navigator.bluetooth.getDevices();
+                if (devices.length > 0) {
+                    bluetoothDevice = devices[0];
+                    bluetoothDevice.addEventListener('gattserverdisconnected', () => {
+                        statusDiv.innerText = "Impresora en reposo";
+                        statusDiv.className = "mt-1 fw-bold text-warning small";
+                    });
+                    btnConnect.classList.replace('btn-outline-primary', 'btn-primary');
+                    btnConnect.innerText = "✅ Impresora en Memoria";
+                    statusDiv.innerText = "Lista (Conexión automática)";
+                    statusDiv.className = "mt-1 fw-bold text-success small";
+                    btnPrint.disabled = false;
+                } else statusDiv.innerText = "Desconectado (Requiere vinculación)";
+            } catch (err) { statusDiv.innerText = "Desconectado"; }
+        } else statusDiv.innerText = "Desconectado";
+    });
+
+    async function getActiveCharacteristic() {
+        if (writeCharacteristic && bluetoothDevice && bluetoothDevice.gatt.connected) return writeCharacteristic;
+        if (bluetoothDevice) {
+            statusDiv.innerText = "Despertando...";
+            const server = await bluetoothDevice.gatt.connect();
+            const service = await server.getPrimaryService(SERVICE_UUID);
+            writeCharacteristic = await service.getCharacteristic(WRITE_CHAR_UUID);
+            statusDiv.innerText = "Impresora Lista";
+            return writeCharacteristic;
+        }
+        throw new Error("No has vinculado la impresora aún");
+    }
+
+    btnConnect.addEventListener('click', async () => {
+        try {
+            statusDiv.innerText = "Buscando...";
+            bluetoothDevice = await navigator.bluetooth.requestDevice({ acceptAllDevices: true, optionalServices: [SERVICE_UUID] });
+            bluetoothDevice.addEventListener('gattserverdisconnected', () => {
+                statusDiv.innerText = "Impresora en reposo / Desconectada";
+                statusDiv.className = "mt-1 fw-bold text-warning small";
+            });
+            await getActiveCharacteristic();
+            btnConnect.classList.replace('btn-outline-primary', 'btn-primary');
+            btnConnect.innerText = "✅ Impresora Vinculada";
+            statusDiv.innerText = "Impresora Lista";
+            statusDiv.className = "mt-1 fw-bold text-success small";
+            btnPrint.disabled = false;
+        } catch (error) { statusDiv.innerText = "Error al vincular"; }
+    });
+
+    btnPrint.addEventListener('click', async () => {
+        try {
+            btnPrint.disabled = true;
+            const originalBtnText = btnPrint.innerText;
+            btnPrint.innerText = "⏳ Procesando...";
+
+            const activeChar = await getActiveCharacteristic();
+            const userText = document.getElementById('receiptText').value.trim();
+            
+            // Validación de seguridad para no imprimir vacío
+            if(userText.startsWith("Genera")) {
+                alert("Por favor genera una venta primero usando los botones superiores.");
+                btnPrint.innerText = originalBtnText;
+                btnPrint.disabled = false;
+                return;
+            }
+
+            const lines = userText.split('\n');
+            const fontSize = 18; 
+            const lineHeight = 24; 
+            canvas.height = (lines.length * lineHeight) + 40; 
+
+            ctx.fillStyle = "white";
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+            ctx.fillStyle = "black";
+            ctx.font = `${fontSize}px monospace`; 
+            
+            lines.forEach((line, index) => {
+                ctx.fillText(line, 10, 25 + (index * lineHeight));
+            });
+
+            async function writeSafe(packet) {
+                const CHUNK_SIZE = 20;
+                for (let i = 0; i < packet.length; i += CHUNK_SIZE) {
+                    const chunk = packet.slice(i, i + CHUNK_SIZE);
+                    if (activeChar.properties.writeWithoutResponse) await activeChar.writeValueWithoutResponse(chunk);
+                    else await activeChar.writeValue(chunk);
+                    await new Promise(r => setTimeout(r, 10)); // Velocidad ajustada
+                }
+            }
+
+            btnPrint.innerText = "🖨️ Imprimiendo...";
+            await writeSafe(buildPacket(0xAF, [0xFF, 0xFF])); 
+            await writeSafe(buildPacket(0xA4, [0x22])); // Velocidad Media-Alta
+
+            const width = canvas.width;
+            const height = canvas.height;
+            const imgData = ctx.getImageData(0, 0, width, height).data;
+
+            for (let y = 0; y < height; y++) {
+                const rowBytes = new Uint8Array(48); 
+                for (let x = 0; x < width; x++) {
+                    const idx = (y * width + x) * 4;
+                    if (imgData[idx + 3] > 128 && imgData[idx] < 128) {
+                        rowBytes[Math.floor(x / 8)] |= (1 << (x % 8));
+                    }
+                }
+                await writeSafe(buildPacket(0xA2, Array.from(rowBytes)));
+            }
+
+            await writeSafe(buildPacket(0xA1, [0x3C, 0x00]));
+
+            btnPrint.innerText = originalBtnText;
+            btnPrint.disabled = false;
+
+        } catch (error) {
+            console.error(error);
+            alert("Asegúrate de que la impresora esté encendida. Si falla, vincúlala de nuevo.");
+            btnPrint.innerText = "🖨️ Imprimir Ticket";
+            btnPrint.disabled = false;
+        }
+    });
+</script>
+</body>
+</html>
