@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>POS Django - Impresión Directa GOOJPRT</title>
+  <title>POS Django - Texto y QR en GOOJPRT</title>
   <style>
     body {
       font-family: system-ui, -apple-system, sans-serif;
@@ -30,7 +30,13 @@
       background: #dcfce7;
       color: #166534;
     }
-    textarea {
+    label {
+      display: block;
+      margin-top: 0.75rem;
+      font-weight: 600;
+      font-size: 0.95rem;
+    }
+    textarea, input[type="text"] {
       width: 100%;
       box-sizing: border-box;
       padding: 0.75rem;
@@ -38,8 +44,7 @@
       border-radius: 6px;
       font-family: monospace;
       font-size: 0.95rem;
-      resize: vertical;
-      margin: 0.75rem 0 1rem 0;
+      margin: 0.4rem 0 0.8rem 0;
     }
     button {
       width: 100%;
@@ -51,19 +56,10 @@
       cursor: pointer;
       margin-bottom: 0.75rem;
     }
-    #btnScan {
-      background: #2563eb;
-      color: white;
-    }
+    #btnScan { background: #2563eb; color: white; }
     #btnScan:hover { background: #1d4ed8; }
-    #btnPrint {
-      background: #16a34a;
-      color: white;
-    }
-    #btnPrint:disabled {
-      background: #9ca3af;
-      cursor: not-allowed;
-    }
+    #btnPrint { background: #16a34a; color: white; margin-top: 0.5rem; }
+    #btnPrint:disabled { background: #9ca3af; cursor: not-allowed; }
   </style>
 </head>
 <body>
@@ -71,24 +67,21 @@
   <div class="card">
     <h2 style="margin-top: 0;">Impresora Térmica GOOJPRT</h2>
 
-    <!-- Estado de conexión -->
     <div id="statusBox" class="status">Estado: Desconectada</div>
 
-    <!-- Paso 1: Escanear y seleccionar dispositivo -->
     <button id="btnScan" type="button">1. Escanear y Seleccionar Impresora</button>
 
-    <!-- Paso 2: Caja de texto para el ticket -->
-    <label for="printContent"><strong>Contenido a imprimir:</strong></label>
-    <textarea id="printContent" rows="8" placeholder="Escribe aquí el texto del ticket...">MI TIENDA POS
+    <label for="printContent">Contenido del ticket:</label>
+    <textarea id="printContent" rows="6">MI TIENDA POS
 --------------------------------
 1x Producto de prueba   S/ 15.00
 --------------------------------
-TOTAL:                  S/ 15.00
+TOTAL:                  S/ 15.00</textarea>
 
-¡Gracias por su compra!</textarea>
+    <label for="qrContent">Contenido del Código QR (opcional):</label>
+    <input type="text" id="qrContent" value="https://tu-dominio.pe/ticket/123" placeholder="URL o texto para el QR...">
 
-    <!-- Paso 3: Botón de imprimir -->
-    <button id="btnPrint" type="button" disabled>2. Imprimir Contenido</button>
+    <button id="btnPrint" type="button" disabled>2. Imprimir Ticket + QR</button>
   </div>
 
   <script>
@@ -99,8 +92,8 @@ TOTAL:                  S/ 15.00
     const btnScan = document.getElementById('btnScan');
     const btnPrint = document.getElementById('btnPrint');
     const printContent = document.getElementById('printContent');
+    const qrContent = document.getElementById('qrContent');
 
-    // UUIDs habituales en impresoras térmicas BLE (GOOJPRT / genéricas ESC/POS)
     const OPTIONAL_SERVICES = [
       '000018f0-0000-1000-8000-00805f9b34fb',
       'e7810a71-73ae-499d-8c15-faa9aef0c3f2',
@@ -108,13 +101,11 @@ TOTAL:                  S/ 15.00
       '49535343-fe7d-4ae5-8fa9-9fafd205e455'
     ];
 
-    // 1. Escanear y conectar a la impresora seleccionada
     btnScan.addEventListener('click', async () => {
       try {
         statusBox.textContent = "Abriendo escáner Bluetooth...";
         statusBox.classList.remove('connected');
 
-        // Abre el selector nativo del navegador con los dispositivos cercanos
         const device = await navigator.bluetooth.requestDevice({
           acceptAllDevices: true,
           optionalServices: OPTIONAL_SERVICES
@@ -133,7 +124,6 @@ TOTAL:                  S/ 15.00
         const server = await device.gatt.connect();
         const services = await server.getPrimaryServices();
 
-        // Buscar la primera característica con permiso de escritura
         let foundChar = null;
         for (const service of services) {
           const chars = await service.getCharacteristics();
@@ -144,7 +134,7 @@ TOTAL:                  S/ 15.00
         }
 
         if (!foundChar) {
-          throw new Error("No se encontró característica de escritura BLE en este dispositivo.");
+          throw new Error("No se encontró característica de escritura BLE.");
         }
 
         connectedDevice = device;
@@ -159,39 +149,96 @@ TOTAL:                  S/ 15.00
       }
     });
 
-    // Convierte el texto del textarea a comandos ESC/POS (soportando tildes y ñ en Latin1)
-    function encodeEscPosText(text) {
+    /**
+     * Genera la secuencia de bytes ESC/POS nativa para imprimir un Código QR
+     * @param {string} data - Texto o URL a codificar
+     * @param {number} moduleSize - Tamaño de cada punto (1 a 16, recomendado 6 u 8)
+     */
+    function buildQrBytes(data, moduleSize = 7) {
+      const GS = 0x1D;
+      const ESC = 0x1B;
+      const encoder = new TextEncoder();
+      const dataBytes = encoder.encode(data);
+
+      // Longitud del payload + 3 bytes de cabecera de función (49, 80, 48)
+      const storeLen = dataBytes.length + 3;
+      const pL = storeLen & 0xFF;
+      const pH = (storeLen >> 8) & 0xFF;
+
+      const commands = [
+        // Centrar el QR
+        new Uint8Array([ESC, 0x61, 0x01]),
+        // 1. Seleccionar modelo de QR: Modelo 2 (0x32)
+        new Uint8Array([GS, 0x28, 0x6B, 0x04, 0x00, 0x31, 0x41, 0x32, 0x00]),
+        // 2. Tamaño del módulo (punto)
+        new Uint8Array([GS, 0x28, 0x6B, 0x03, 0x00, 0x31, 0x43, moduleSize]),
+        // 3. Nivel de corrección de errores: M (0x31) -> L=48, M=49, Q=50, H=51
+        new Uint8Array([GS, 0x28, 0x6B, 0x03, 0x00, 0x31, 0x45, 0x31]),
+        // 4. Almacenar datos en el buffer de la impresora
+        new Uint8Array([GS, 0x28, 0x6B, pL, pH, 0x31, 0x50, 0x30]),
+        dataBytes,
+        // 5. Imprimir el QR almacenado
+        new Uint8Array([GS, 0x28, 0x6B, 0x03, 0x00, 0x31, 0x51, 0x30]),
+        // Volver a alinear a la izquierda y salto de línea
+        new Uint8Array([ESC, 0x61, 0x00, 0x0A])
+      ];
+
+      const total = commands.reduce((sum, arr) => sum + arr.length, 0);
+      const out = new Uint8Array(total);
+      let offset = 0;
+      for (const cmd of commands) {
+        out.set(cmd, offset);
+        offset += cmd.length;
+      }
+      return out;
+    }
+
+    function encodeEscPosPayload(text, qrText) {
       const ESC = 0x1B;
       const GS = 0x1D;
 
-      // Inicializar impresora (ESC @) y seleccionar tabla de caracteres PC850/Latin1 (ESC t 2)
-      const header = new Uint8Array([ESC, 0x40, ESC, 0x74, 0x02]);
+      const chunks = [];
 
-      // Codificar caracteres a bytes de 1 byte (ISO-8859-1) para evitar caracteres raros con tildes/ñ
-      const bodyBytes = new Uint8Array(text.length);
-      for (let i = 0; i < text.length; i++) {
-        const code = text.charCodeAt(i);
-        bodyBytes[i] = code <= 0xFF ? code : 0x3F; // '?' si hay un emoji o símbolo fuera de Latin1
+      // Inicializar impresora y tabla Latin1 (PC850)
+      chunks.push(new Uint8Array([ESC, 0x40, ESC, 0x74, 0x02]));
+
+      // Texto principal
+      if (text.trim()) {
+        const bodyBytes = new Uint8Array(text.length + 1);
+        for (let i = 0; i < text.length; i++) {
+          const code = text.charCodeAt(i);
+          bodyBytes[i] = code <= 0xFF ? code : 0x3F;
+        }
+        bodyBytes[text.length] = 0x0A; // Salto de línea final del texto
+        chunks.push(bodyBytes);
       }
 
-      // 3 saltos de línea para avanzar el papel y corte (GS V 0)
-      const footer = new Uint8Array([0x0A, 0x0A, 0x0A, GS, 0x56, 0x00]);
+      // Código QR (si se ingresó texto/URL)
+      if (qrText && qrText.trim()) {
+        chunks.push(buildQrBytes(qrText.trim(), 7));
+      }
 
-      const fullBuffer = new Uint8Array(header.length + bodyBytes.length + footer.length);
-      fullBuffer.set(header, 0);
-      fullBuffer.set(bodyBytes, header.length);
-      fullBuffer.set(footer, header.length + bodyBytes.length);
+      // Avance de papel y corte
+      chunks.push(new Uint8Array([0x0A, 0x0A, 0x0A, GS, 0x56, 0x00]));
 
+      const totalLength = chunks.reduce((acc, c) => acc + c.length, 0);
+      const fullBuffer = new Uint8Array(totalLength);
+      let offset = 0;
+      for (const chunk of chunks) {
+        fullBuffer.set(chunk, offset);
+        offset += chunk.length;
+      }
       return fullBuffer;
     }
 
-    // 2. Enviar el contenido del textarea a la impresora
     btnPrint.addEventListener('click', async () => {
       if (!writeCharacteristic) return;
 
       const text = printContent.value;
-      if (!text.trim()) {
-        alert("Escribe algún texto antes de imprimir.");
+      const qrText = qrContent.value;
+
+      if (!text.trim() && !qrText.trim()) {
+        alert("Ingresa texto o un enlace QR antes de imprimir.");
         return;
       }
 
@@ -199,8 +246,8 @@ TOTAL:                  S/ 15.00
         btnPrint.disabled = true;
         btnPrint.textContent = "Imprimiendo...";
 
-        const escPosBytes = encodeEscPosText(text);
-        const chunkSize = 20; // Tamaño seguro para paquetes BLE
+        const escPosBytes = encodeEscPosPayload(text, qrText);
+        const chunkSize = 20;
 
         for (let i = 0; i < escPosBytes.length; i += chunkSize) {
           const chunk = escPosBytes.slice(i, i + chunkSize);
@@ -209,7 +256,6 @@ TOTAL:                  S/ 15.00
           } else {
             await writeCharacteristic.writeValue(chunk);
           }
-          // Pequeña pausa para no saturar el buffer de la impresora
           await new Promise(resolve => setTimeout(resolve, 15));
         }
 
@@ -218,7 +264,7 @@ TOTAL:                  S/ 15.00
         alert("Fallo al enviar datos: " + error.message);
       } finally {
         btnPrint.disabled = false;
-        btnPrint.textContent = "2. Imprimir Contenido";
+        btnPrint.textContent = "2. Imprimir Ticket + QR";
       }
     });
   </script>
