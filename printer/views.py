@@ -23,3 +23,7 @@ def receipt_view(request, order_id):
         'qr_url': f"https://yourdomain.com/order/{order_id}"
     }
     return render(request, 'receipt.html', context)
+
+
+def pos_view(request):
+    return render(request,'pos/ticket.html')

@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>POS Django - Impresión Directa GOOJPRT</title>
+  <style>
+    body {
+      font-family: system-ui, -apple-system, sans-serif;
+      max-width: 480px;
+      margin: 2rem auto;
+      padding: 0 1rem;
+      color: #1f2937;
+    }
+    .card {
+      border: 1px solid #e5e7eb;
+      border-radius: 10px;
+      padding: 1.5rem;
+      box-shadow: 0 2px 6px rgba(0,0,0,0.05);
+    }
+    .status {
+      padding: 0.75rem;
+      border-radius: 6px;
+      background: #f3f4f6;
+      font-size: 0.9rem;
+      margin-bottom: 1rem;
+      font-weight: 500;
+    }
+    .status.connected {
+      background: #dcfce7;
+      color: #166534;
+    }
+    textarea {
+      width: 100%;
+      box-sizing: border-box;
+      padding: 0.75rem;
+      border: 1px solid #d1d5db;
+      border-radius: 6px;
+      font-family: monospace;
+      font-size: 0.95rem;
+      resize: vertical;
+      margin: 0.75rem 0 1rem 0;
+    }
+    button {
+      width: 100%;
+      padding: 0.75rem 1rem;
+      border: none;
+      border-radius: 6px;
+      font-size: 1rem;
+      font-weight: 600;
+      cursor: pointer;
+      margin-bottom: 0.75rem;
+    }
+    #btnScan {
+      background: #2563eb;
+      color: white;
+    }
+    #btnScan:hover { background: #1d4ed8; }
+    #btnPrint {
+      background: #16a34a;
+      color: white;
+    }
+    #btnPrint:disabled {
+      background: #9ca3af;
+      cursor: not-allowed;
+    }
+  </style>
+</head>
+<body>
+
+  <div class="card">
+    <h2 style="margin-top: 0;">Impresora Térmica GOOJPRT</h2>
+
+    <!-- Estado de conexión -->
+    <div id="statusBox" class="status">Estado: Desconectada</div>
+
+    <!-- Paso 1: Escanear y seleccionar dispositivo -->
+    <button id="btnScan" type="button">1. Escanear y Seleccionar Impresora</button>
+
+    <!-- Paso 2: Caja de texto para el ticket -->
+    <label for="printContent"><strong>Contenido a imprimir:</strong></label>
+    <textarea id="printContent" rows="8" placeholder="Escribe aquí el texto del ticket...">MI TIENDA POS
+--------------------------------
+1x Producto de prueba   S/ 15.00
+--------------------------------
+TOTAL:                  S/ 15.00
+
+¡Gracias por su compra!</textarea>
+
+    <!-- Paso 3: Botón de imprimir -->
+    <button id="btnPrint" type="button" disabled>2. Imprimir Contenido</button>
+  </div>
+
+  <script>
+    let connectedDevice = null;
+    let writeCharacteristic = null;
+
+    const statusBox = document.getElementById('statusBox');
+    const btnScan = document.getElementById('btnScan');
+    const btnPrint = document.getElementById('btnPrint');
+    const printContent = document.getElementById('printContent');
+
+    // UUIDs habituales en impresoras térmicas BLE (GOOJPRT / genéricas ESC/POS)
+    const OPTIONAL_SERVICES = [
+      '000018f0-0000-1000-8000-00805f9b34fb',
+      'e7810a71-73ae-499d-8c15-faa9aef0c3f2',
+      '0000ff00-0000-1000-8000-00805f9b34fb',
+      '49535343-fe7d-4ae5-8fa9-9fafd205e455'
+    ];
+
+    // 1. Escanear y conectar a la impresora seleccionada
+    btnScan.addEventListener('click', async () => {
+      try {
+        statusBox.textContent = "Abriendo escáner Bluetooth...";
+        statusBox.classList.remove('connected');
+
+        // Abre el selector nativo del navegador con los dispositivos cercanos
+        const device = await navigator.bluetooth.requestDevice({
+          acceptAllDevices: true,
+          optionalServices: OPTIONAL_SERVICES
+        });
+
+        statusBox.textContent = `Conectando a ${device.name || 'Dispositivo'}...`;
+
+        device.addEventListener('gattserverdisconnected', () => {
+          connectedDevice = null;
+          writeCharacteristic = null;
+          btnPrint.disabled = true;
+          statusBox.textContent = "Estado: Impresora desconectada";
+          statusBox.classList.remove('connected');
+        });
+
+        const server = await device.gatt.connect();
+        const services = await server.getPrimaryServices();
+
+        // Buscar la primera característica con permiso de escritura
+        let foundChar = null;
+        for (const service of services) {
+          const chars = await service.getCharacteristics();
+          foundChar = chars.find(
+            c => c.properties.write || c.properties.writeWithoutResponse
+          );
+          if (foundChar) break;
+        }
+
+        if (!foundChar) {
+          throw new Error("No se encontró característica de escritura BLE en este dispositivo.");
+        }
+
+        connectedDevice = device;
+        writeCharacteristic = foundChar;
+        btnPrint.disabled = false;
+        statusBox.textContent = `Conectada a: ${device.name || device.id}`;
+        statusBox.classList.add('connected');
+
+      } catch (error) {
+        console.error(error);
+        statusBox.textContent = `Error: ${error.message}`;
+      }
+    });
+
+    // Convierte el texto del textarea a comandos ESC/POS (soportando tildes y ñ en Latin1)
+    function encodeEscPosText(text) {
+      const ESC = 0x1B;
+      const GS = 0x1D;
+
+      // Inicializar impresora (ESC @) y seleccionar tabla de caracteres PC850/Latin1 (ESC t 2)
+      const header = new Uint8Array([ESC, 0x40, ESC, 0x74, 0x02]);
+
+      // Codificar caracteres a bytes de 1 byte (ISO-8859-1) para evitar caracteres raros con tildes/ñ
+      const bodyBytes = new Uint8Array(text.length);
+      for (let i = 0; i < text.length; i++) {
+        const code = text.charCodeAt(i);
+        bodyBytes[i] = code <= 0xFF ? code : 0x3F; // '?' si hay un emoji o símbolo fuera de Latin1
+      }
+
+      // 3 saltos de línea para avanzar el papel y corte (GS V 0)
+      const footer = new Uint8Array([0x0A, 0x0A, 0x0A, GS, 0x56, 0x00]);
+
+      const fullBuffer = new Uint8Array(header.length + bodyBytes.length + footer.length);
+      fullBuffer.set(header, 0);
+      fullBuffer.set(bodyBytes, header.length);
+      fullBuffer.set(footer, header.length + bodyBytes.length);
+
+      return fullBuffer;
+    }
+
+    // 2. Enviar el contenido del textarea a la impresora
+    btnPrint.addEventListener('click', async () => {
+      if (!writeCharacteristic) return;
+
+      const text = printContent.value;
+      if (!text.trim()) {
+        alert("Escribe algún texto antes de imprimir.");
+        return;
+      }
+
+      try {
+        btnPrint.disabled = true;
+        btnPrint.textContent = "Imprimiendo...";
+
+        const escPosBytes = encodeEscPosText(text);
+        const chunkSize = 20; // Tamaño seguro para paquetes BLE
+
+        for (let i = 0; i < escPosBytes.length; i += chunkSize) {
+          const chunk = escPosBytes.slice(i, i + chunkSize);
+          if (writeCharacteristic.properties.writeWithoutResponse) {
+            await writeCharacteristic.writeValueWithoutResponse(chunk);
+          } else {
+            await writeCharacteristic.writeValue(chunk);
+          }
+          // Pequeña pausa para no saturar el buffer de la impresora
+          await new Promise(resolve => setTimeout(resolve, 15));
+        }
+
+      } catch (error) {
+        console.error("Error al imprimir:", error);
+        alert("Fallo al enviar datos: " + error.message);
+      } finally {
+        btnPrint.disabled = false;
+        btnPrint.textContent = "2. Imprimir Contenido";
+      }
+    });
+  </script>
+</body>
+</html>
