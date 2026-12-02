@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Inventario de Productos</title>
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; background: #f8fafc; color: #1f2937; margin: 0; padding: 1rem; }
+    .container { max-width: 850px; margin: 0 auto; }
+    .topbar { display: flex; justify-content: space-between; align-items: center; background: white; padding: 1rem 1.25rem; border-radius: 10px; margin-bottom: 1rem; box-shadow: 0 1px 4px rgba(0,0,0,0.06); }
+    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 1rem; margin-bottom: 1.5rem; }
+    .card { background: white; padding: 1.25rem; border-radius: 10px; box-shadow: 0 1px 4px rgba(0,0,0,0.06); }
+    input, textarea { width: 100%; box-sizing: border-box; padding: 0.65rem; border: 1px solid #d1d5db; border-radius: 6px; margin-bottom: 0.75rem; font-family: inherit; }
+    .btn { background: #2563eb; color: white; border: none; padding: 0.65rem 1rem; border-radius: 6px; font-weight: 600; cursor: pointer; width: 100%; }
+    .btn-outline { text-decoration: none; color: #1f2937; border: 1px solid #d1d5db; padding: 0.5rem 0.9rem; border-radius: 6px; font-weight: 600; }
+    table { width: 100%; border-collapse: collapse; background: white; border-radius: 10px; overflow: hidden; box-shadow: 0 1px 4px rgba(0,0,0,0.06); }
+    th, td { padding: 0.75rem 1rem; text-align: left; border-bottom: 1px solid #f1f5f9; }
+    th { background: #f1f5f9; }
+  </style>
+</head>
+<body>
+<div class="container">
+  <div class="topbar">
+    <strong style="font-size: 1.2rem;">Inventario de Productos</strong>
+    <a href="{% url 'panel_ventas' %}" class="btn-outline">← Volver a Ventas</a>
+  </div>
+
+  <div class="grid-2">
+    <div class="card">
+      <h3 style="margin-top: 0;">Agregar Producto Individual</h3>
+      <form method="POST">
+        {% csrf_token %}
+        <input type="hidden" name="accion" value="nuevo_producto">
+        <input type="text" name="nombre" placeholder="Nombre del producto" required>
+        <input type="number" name="precio" step="0.10" min="0.10" placeholder="Precio (Ej: 12.50)" required>
+        <input type="number" name="stock" min="0" placeholder="Stock inicial (opcional)">
+        <button type="submit" class="btn">Guardar Producto</button>
+      </form>
+    </div>
+
+    <div class="card">
+      <h3 style="margin-top: 0;">Carga Masiva (CSV o Texto)</h3>
+      <form method="POST" enctype="multipart/form-data">
+        {% csrf_token %}
+        <input type="hidden" name="accion" value="carga_masiva">
+        <textarea name="datos_csv" rows="4" placeholder="Formato: Nombre, Precio, Stock&#10;Té Verde, 7.50, 30&#10;Brownie, 6.00, 20"></textarea>
+        <input type="file" name="archivo_csv" accept=".csv,.txt">
+        <button type="submit" class="btn" style="background: #16a34a;">Importar Inventario</button>
+      </form>
+    </div>
+  </div>
+
+  <table>
+    <thead>
+      <tr>
+        <th>Producto</th>
+        <th>Precio</th>
+        <th>Stock Actual</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for p in productos %}
+      <tr>
+        <td><strong>{{ p.nombre }}</strong></td>
+        <td>S/ {{ p.precio|floatformat:2 }}</td>
+        <td>{{ p.stock }} unid.</td>
+      </tr>
+      {% empty %}
+      <tr><td colspan="3" style="text-align: center; color: #64748b;">No hay productos registrados.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+</body>
+</html>

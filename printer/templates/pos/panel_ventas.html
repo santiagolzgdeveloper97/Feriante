@@ -1,0 +1,408 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Control de Ventas POS</title>
+  <style>
+    :root { --primary: #2563eb; --success: #16a34a; --dark: #1f2937; --bg: #f8fafc; }
+    body { font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--dark); margin: 0; padding: 1rem; }
+    .container { max-width: 900px; margin: 0 auto; }
+    .topbar { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 1rem; background: white; padding: 1rem 1.25rem; border-radius: 10px; box-shadow: 0 1px 4px rgba(0,0,0,0.06); margin-bottom: 1rem; }
+    .printer-bar { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; }
+    .badge { padding: 0.4rem 0.75rem; border-radius: 20px; font-size: 0.85rem; font-weight: 600; background: #e5e7eb; color: #374151; }
+    .badge.ok { background: #dcfce7; color: #166534; }
+    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 1rem; margin-bottom: 1.5rem; }
+    .card { background: white; padding: 1.25rem; border-radius: 10px; box-shadow: 0 1px 4px rgba(0,0,0,0.06); }
+    .card h3 { margin-top: 0; font-size: 1.05rem; }
+    input, button { font-family: inherit; font-size: 0.95rem; border-radius: 6px; }
+    input[type="text"], input[type="number"] { width: 100%; box-sizing: border-box; padding: 0.65rem; border: 1px solid #d1d5db; margin-bottom: 0.75rem; }
+    .btn { border: none; padding: 0.65rem 1rem; font-weight: 600; cursor: pointer; color: white; display: inline-flex; align-items: center; justify-content: center; gap: 0.4rem; }
+    .btn-blue { background: var(--primary); }
+    .btn-indigo { background: #4f46e5; }
+    .btn-green { background: var(--success); }
+    .btn-outline { background: white; color: var(--dark); border: 1px solid #d1d5db; text-decoration: none; padding: 0.55rem 0.9rem; border-radius: 6px; font-weight: 600; font-size: 0.9rem; cursor: pointer; }
+    .btn-sm { padding: 0.4rem 0.7rem; font-size: 0.85rem; }
+    table { width: 100%; border-collapse: collapse; background: white; border-radius: 10px; overflow: hidden; box-shadow: 0 1px 4px rgba(0,0,0,0.06); }
+    th, td { padding: 0.8rem 1rem; text-align: left; border-bottom: 1px solid #f1f5f9; font-size: 0.92rem; }
+    th { background: #f1f5f9; font-weight: 600; }
+    .total-banner { font-size: 1.25rem; font-weight: 700; color: var(--success); }
+
+    /* Modal Venta Detallada */
+    .modal-backdrop { display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.5); z-index: 50; align-items: center; justify-content: center; padding: 1rem; }
+    .modal-backdrop.active { display: flex; }
+    .modal { background: white; width: 100%; max-width: 600px; border-radius: 12px; padding: 1.5rem; max-height: 90vh; display: flex; flex-direction: column; }
+    .product-list { max-height: 200px; overflow-y: auto; border: 1px solid #e5e7eb; border-radius: 6px; margin-bottom: 1rem; }
+    .product-item { display: flex; justify-content: space-between; align-items: center; padding: 0.6rem 0.8rem; border-bottom: 1px solid #f1f5f9; }
+    .product-item:hover { background: #f8fafc; }
+    .cart-list { max-height: 180px; overflow-y: auto; background: #f8fafc; padding: 0.75rem; border-radius: 6px; margin-bottom: 1rem; }
+    .cart-row { display: flex; justify-content: space-between; align-items: center; padding: 0.35rem 0; border-bottom: 1px dashed #cbd5e1; }
+  </style>
+</head>
+<body>
+
+<div class="container">
+  <!-- Barra superior -->
+  <div class="topbar">
+    <div>
+      <strong style="font-size: 1.2rem;">Punto de Venta</strong>
+      <div style="font-size: 0.85rem; color: #64748b;">{{ hoy|date:"d/m/Y" }} · Total del día: <span class="total-banner">S/ {{ total_dia|floatformat:2 }}</span></div>
+    </div>
+
+    <div class="printer-bar">
+      <span id="printerStatus" class="badge">Impresora: Desconectada</span>
+      <button type="button" id="btnBle" class="btn btn-blue btn-sm">Bluetooth</button>
+      <button type="button" id="btnUsb" class="btn btn-indigo btn-sm">Cable USB</button>
+      <a href="{% url 'gestionar_inventario' %}" class="btn-outline">Inventario</a>
+    </div>
+  </div>
+
+  <!-- Dos modos de registro -->
+  <div class="grid-2">
+    <!-- Modo 1: Venta Rápida -->
+    <div class="card">
+      <h3>1. Venta Rápida (Solo Monto)</h3>
+      <form method="POST">
+        {% csrf_token %}
+        <input type="hidden" name="accion" value="venta_rapida">
+        <input type="number" name="monto" step="0.10" min="0.10" placeholder="Monto vendido (Ej: 15.50)" required>
+        <input type="text" name="nota" placeholder="Concepto opcional (Ej: Venta general)">
+        <button type="submit" class="btn btn-green" style="width: 100%;">Registrar Venta Rápida</button>
+      </form>
+    </div>
+
+    <!-- Modo 2: Venta Detallada -->
+    <div class="card" style="display: flex; flex-direction: column; justify-content: space-between;">
+      <div>
+        <h3>2. Venta Detallada (Con Productos)</h3>
+        <p style="font-size: 0.9rem; color: #64748b;">Busca productos del inventario, ajusta cantidades y calcula el total automáticamente.</p>
+      </div>
+      <button type="button" id="btnOpenModal" class="btn btn-blue" style="width: 100%;">Abrir Buscador de Productos</button>
+    </div>
+  </div>
+
+  <!-- Tabla de Ventas del Día -->
+  <h3 style="margin-bottom: 0.5rem;">Ventas Registradas Hoy ({{ ventas_hoy|length }})</h3>
+  <table>
+    <thead>
+      <tr>
+        <th>#</th>
+        <th>Hora</th>
+        <th>Tipo / Detalle</th>
+        <th>Total</th>
+        <th>Acción</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for venta in ventas_hoy %}
+      <tr>
+        <td><strong>#{{ venta.id }}</strong></td>
+        <td>{{ venta.hora }}</td>
+        <td>
+          {% if venta.tipo == 'DETALLADA' %}
+            {% for d in venta.detalles %}
+              <div>{{ d.cantidad }}x {{ d.nombre }} (S/ {{ d.subtotal|floatformat:2 }})</div>
+            {% endfor %}
+          {% else %}
+            <span style="color: #64748b;">[Rápida]</span> {{ venta.nota }}
+          {% endif %}
+        </td>
+        <td><strong>S/ {{ venta.total|floatformat:2 }}</strong></td>
+        <td>
+          <button
+            type="button"
+            class="btn btn-green btn-sm btn-print-row"
+            data-ticket="{{ venta.texto_ticket|escapejs }}"
+            data-qr="{{ request.scheme }}://{{ request.get_host }}/ticket/{{ venta.id }}">
+            Imprimir Ticket
+          </button>
+        </td>
+      </tr>
+      {% empty %}
+      <tr>
+        <td colspan="5" style="text-align: center; color: #64748b; padding: 2rem;">Aún no hay ventas registradas hoy.</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+<!-- MODAL POPUP: Venta Detallada -->
+<div id="saleModal" class="modal-backdrop">
+  <div class="modal">
+    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.75rem;">
+      <h3 style="margin: 0;">Nueva Venta Detallada</h3>
+      <button type="button" id="btnCloseModal" class="btn-outline btn-sm">Cerrar</button>
+    </div>
+
+    <input type="text" id="searchProduct" placeholder="Escribe para filtrar productos...">
+
+    <div class="product-list" id="productList">
+      {% for p in productos %}
+      <div class="product-item" data-name="{{ p.nombre|lower }}">
+        <div>
+          <strong>{{ p.nombre }}</strong>
+          <div style="font-size: 0.82rem; color: #64748b;">S/ {{ p.precio|floatformat:2 }} · Stock: {{ p.stock }}</div>
+        </div>
+        <button type="button" class="btn btn-blue btn-sm btn-add-cart"
+                data-id="{{ p.id }}"
+                data-name="{{ p.nombre }}"
+                data-price="{{ p.precio }}">
+          + Agregar
+        </button>
+      </div>
+      {% empty %}
+      <div style="padding: 1rem; text-align: center; color: #64748b;">No hay productos en inventario.</div>
+      {% endfor %}
+    </div>
+
+    <strong>Productos seleccionados:</strong>
+    <div class="cart-list" id="cartContainer">
+      <div style="color: #64748b; font-size: 0.88rem;">Ningún producto agregado aún.</div>
+    </div>
+
+    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1rem;">
+      <span>Total a cobrar:</span>
+      <span class="total-banner" id="cartTotal">S/ 0.00</span>
+    </div>
+
+    <form method="POST" id="detailedSaleForm">
+      {% csrf_token %}
+      <input type="hidden" name="accion" value="venta_detallada">
+      <input type="hidden" name="items_json" id="itemsJsonInput">
+      <button type="submit" id="btnConfirmSale" class="btn btn-green" style="width: 100%;" disabled>
+        Confirmar y Registrar Venta
+      </button>
+    </form>
+  </div>
+</div>
+
+<script>
+  // ================= 1. MODAL Y CARRITO =================
+  const modal = document.getElementById('saleModal');
+  document.getElementById('btnOpenModal').onclick = () => {
+    modal.classList.add('active');
+    document.getElementById('searchProduct').focus();
+  };
+  document.getElementById('btnCloseModal').onclick = () => modal.classList.remove('active');
+
+  document.getElementById('searchProduct').addEventListener('input', (e) => {
+    const term = e.target.value.toLowerCase();
+    document.querySelectorAll('.product-item').forEach(item => {
+      item.style.display = item.dataset.name.includes(term) ? 'flex' : 'none';
+    });
+  });
+
+  let cart = {};
+
+  function renderCart() {
+    const container = document.getElementById('cartContainer');
+    const totalEl = document.getElementById('cartTotal');
+    const btnConfirm = document.getElementById('btnConfirmSale');
+    const items = Object.values(cart);
+
+    if (items.length === 0) {
+      container.innerHTML = '<div style="color: #64748b; font-size: 0.88rem;">Ningún producto agregado aún.</div>';
+      totalEl.textContent = 'S/ 0.00';
+      btnConfirm.disabled = true;
+      return;
+    }
+
+    let html = '';
+    let total = 0;
+
+    items.forEach(item => {
+      const sub = item.price * item.cantidad;
+      total += sub;
+      html += `
+        <div class="cart-row">
+          <div>
+            <strong>${item.name}</strong>
+            <div style="font-size: 0.8rem; color: #64748b;">S/ ${item.price.toFixed(2)} c/u</div>
+          </div>
+          <div style="display: flex; align-items: center; gap: 0.4rem;">
+            <button type="button" class="btn-outline btn-sm" onclick="updateQty('${item.id}', -1)">-</button>
+            <strong>${item.cantidad}</strong>
+            <button type="button" class="btn-outline btn-sm" onclick="updateQty('${item.id}', 1)">+</button>
+            <span style="min-width: 65px; text-align: right; font-weight: 600;">S/ ${sub.toFixed(2)}</span>
+          </div>
+        </div>
+      `;
+    });
+
+    container.innerHTML = html;
+    totalEl.textContent = `S/ ${total.toFixed(2)}`;
+    document.getElementById('itemsJsonInput').value = JSON.stringify(items);
+    btnConfirm.disabled = false;
+  }
+
+  window.updateQty = (id, delta) => {
+    if (!cart[id]) return;
+    cart[id].cantidad += delta;
+    if (cart[id].cantidad <= 0) delete cart[id];
+    renderCart();
+  };
+
+  document.querySelectorAll('.btn-add-cart').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const id = btn.dataset.id;
+      const name = btn.dataset.name;
+      const price = parseFloat(btn.dataset.price);
+      if (cart[id]) {
+        cart[id].cantidad += 1;
+      } else {
+        cart[id] = { id, name, price, cantidad: 1 };
+      }
+      renderCart();
+    });
+  });
+
+  // ================= 2. IMPRESORA GOOJPRT (BLE + WEBUSB) =================
+  let connectionType = null;
+  let bleWriteChar = null;
+  let usbDevice = null;
+  let usbEndpointOut = null;
+
+  const statusBadge = document.getElementById('printerStatus');
+  const OPTIONAL_SERVICES = [
+    '000018f0-0000-1000-8000-00805f9b34fb',
+    'e7810a71-73ae-499d-8c15-faa9aef0c3f2',
+    '0000ff00-0000-1000-8000-00805f9b34fb',
+    '49535343-fe7d-4ae5-8fa9-9fafd205e455'
+  ];
+
+  async function initUsbDevice(device) {
+    await device.open();
+    if (device.configuration === null) await device.selectConfiguration(1);
+    for (const iface of device.configuration.interfaces) {
+      for (const alt of iface.alternates) {
+        const ep = alt.endpoints.find(e => e.direction === 'out');
+        if (ep) {
+          await device.claimInterface(iface.interfaceNumber);
+          usbDevice = device;
+          usbEndpointOut = ep.endpointNumber;
+          break;
+        }
+      }
+      if (usbEndpointOut !== null) break;
+    }
+    connectionType = 'usb';
+    statusBadge.textContent = `USB: ${device.productName || 'Conectada'}`;
+    statusBadge.classList.add('ok');
+  }
+
+  // Reconectar automáticamente dispositivo USB ya autorizado tras recargar la página
+  window.addEventListener('DOMContentLoaded', async () => {
+    if (navigator.usb) {
+      const devices = await navigator.usb.getDevices();
+      if (devices.length > 0) {
+        try { await initUsbDevice(devices[0]); } catch (_) {}
+      }
+    }
+  });
+
+  document.getElementById('btnBle').addEventListener('click', async () => {
+    try {
+      const device = await navigator.bluetooth.requestDevice({
+        acceptAllDevices: true,
+        optionalServices: OPTIONAL_SERVICES
+      });
+      const server = await device.gatt.connect();
+      const services = await server.getPrimaryServices();
+      for (const s of services) {
+        const chars = await s.getCharacteristics();
+        const found = chars.find(c => c.properties.write || c.properties.writeWithoutResponse);
+        if (found) { bleWriteChar = found; break; }
+      }
+      connectionType = 'ble';
+      statusBadge.textContent = `BLE: ${device.name || 'Conectada'}`;
+      statusBadge.classList.add('ok');
+    } catch (e) {
+      alert("Error Bluetooth: " + e.message);
+    }
+  });
+
+  document.getElementById('btnUsb').addEventListener('click', async () => {
+    try {
+      const device = await navigator.usb.requestDevice({ filters: [] });
+      await initUsbDevice(device);
+    } catch (e) {
+      alert("Error USB: " + e.message);
+    }
+  });
+
+  function buildQrBytes(data, moduleSize = 6) {
+    const GS = 0x1D, ESC = 0x1B;
+    const dataBytes = new TextEncoder().encode(data);
+    const storeLen = dataBytes.length + 3;
+    const commands = [
+      new Uint8Array([ESC, 0x61, 0x01]),
+      new Uint8Array([GS, 0x28, 0x6B, 0x04, 0x00, 0x31, 0x41, 0x32, 0x00]),
+      new Uint8Array([GS, 0x28, 0x6B, 0x03, 0x00, 0x31, 0x43, moduleSize]),
+      new Uint8Array([GS, 0x28, 0x6B, 0x03, 0x00, 0x31, 0x45, 0x31]),
+      new Uint8Array([GS, 0x28, 0x6B, storeLen & 0xFF, (storeLen >> 8) & 0xFF, 0x31, 0x50, 0x30]),
+      dataBytes,
+      new Uint8Array([GS, 0x28, 0x6B, 0x03, 0x00, 0x31, 0x51, 0x30]),
+      new Uint8Array([ESC, 0x61, 0x00])
+    ];
+    const out = new Uint8Array(commands.reduce((s, a) => s + a.length, 0));
+    let off = 0;
+    commands.forEach(c => { out.set(c, off); off += c.length; });
+    return out;
+  }
+
+  function encodeTicket(text, qrUrl) {
+    const ESC = 0x1B;
+    const chunks = [new Uint8Array([ESC, 0x40, ESC, 0x74, 0x02])];
+    const clean = text.trimEnd();
+    const body = new Uint8Array(clean.length + 1);
+    for (let i = 0; i < clean.length; i++) {
+      const c = clean.charCodeAt(i);
+      body[i] = c <= 0xFF ? c : 0x3F;
+    }
+    body[clean.length] = 0x0A;
+    chunks.push(body);
+    if (qrUrl) chunks.push(buildQrBytes(qrUrl, 6));
+    chunks.push(new Uint8Array([ESC, 0x4A, 200])); // 25 mm fijos al final
+
+    const out = new Uint8Array(chunks.reduce((s, a) => s + a.length, 0));
+    let off = 0;
+    chunks.forEach(c => { out.set(c, off); off += c.length; });
+    return out;
+  }
+
+  document.querySelectorAll('.btn-print-row').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      if (!connectionType) {
+        alert("Primero conecta la impresora arriba (Bluetooth o Cable USB).");
+        return;
+      }
+      const rawText = JSON.parse(`"${btn.dataset.ticket}"`);
+      const qrUrl = btn.dataset.qr;
+      const bytes = encodeTicket(rawText, qrUrl);
+
+      try {
+        btn.disabled = true;
+        if (connectionType === 'ble') {
+          for (let i = 0; i < bytes.length; i += 20) {
+            const chunk = bytes.slice(i, i + 20);
+            if (bleWriteChar.properties.writeWithoutResponse) {
+              await bleWriteChar.writeValueWithoutResponse(chunk);
+            } else {
+              await bleWriteChar.writeValue(chunk);
+            }
+            await new Promise(r => setTimeout(r, 15));
+          }
+        } else if (connectionType === 'usb') {
+          await usbDevice.transferOut(usbEndpointOut, bytes);
+        }
+      } catch (err) {
+        alert("Error al imprimir: " + err.message);
+      } finally {
+        btn.disabled = false;
+      }
+    });
+  });
+</script>
+</body>
+</html>
