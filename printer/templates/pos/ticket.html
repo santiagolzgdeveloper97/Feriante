@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>POS Django - Texto y QR en GOOJPRT</title>
+  <title>POS Django - Bluetooth y WebUSB GOOJPRT</title>
   <style>
     body {
       font-family: system-ui, -apple-system, sans-serif;
@@ -30,6 +30,12 @@
       background: #dcfce7;
       color: #166534;
     }
+    .btn-group {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 0.5rem;
+      margin-bottom: 0.75rem;
+    }
     label {
       display: block;
       margin-top: 0.75rem;
@@ -48,17 +54,18 @@
     }
     button {
       width: 100%;
-      padding: 0.75rem 1rem;
+      padding: 0.75rem 0.75rem;
       border: none;
       border-radius: 6px;
-      font-size: 1rem;
+      font-size: 0.95rem;
       font-weight: 600;
       cursor: pointer;
-      margin-bottom: 0.75rem;
     }
-    #btnScan { background: #2563eb; color: white; }
-    #btnScan:hover { background: #1d4ed8; }
-    #btnPrint { background: #16a34a; color: white; margin-top: 0.5rem; }
+    #btnScanBLE { background: #2563eb; color: white; }
+    #btnScanBLE:hover { background: #1d4ed8; }
+    #btnScanUSB { background: #4f46e5; color: white; }
+    #btnScanUSB:hover { background: #4338ca; }
+    #btnPrint { background: #16a34a; color: white; margin-top: 0.5rem; font-size: 1rem; }
     #btnPrint:disabled { background: #9ca3af; cursor: not-allowed; }
   </style>
 </head>
@@ -69,8 +76,13 @@
 
     <div id="statusBox" class="status">Estado: Desconectada</div>
 
-    <button id="btnScan" type="button">1. Escanear y Seleccionar Impresora</button>
+    <!-- Paso 1: Elegir método de conexión -->
+    <div class="btn-group">
+      <button id="btnScanBLE" type="button">Conectar Bluetooth</button>
+      <button id="btnScanUSB" type="button">Conectar Cable USB</button>
+    </div>
 
+    <!-- Paso 2: Contenido -->
     <label for="printContent">Contenido del ticket:</label>
     <textarea id="printContent" rows="6">MI TIENDA POS
 --------------------------------
@@ -81,15 +93,20 @@ TOTAL:                  S/ 15.00</textarea>
     <label for="qrContent">Contenido del Código QR (opcional):</label>
     <input type="text" id="qrContent" value="https://tu-dominio.pe/ticket/123" placeholder="URL o texto para el QR...">
 
-    <button id="btnPrint" type="button" disabled>2. Imprimir Ticket + QR</button>
+    <!-- Paso 3: Imprimir -->
+    <button id="btnPrint" type="button" disabled>Imprimir Ticket + QR</button>
   </div>
 
   <script>
-    let connectedDevice = null;
-    let writeCharacteristic = null;
+    let connectionType = null; // 'ble' | 'usb' | null
+    let bleDevice = null;
+    let bleWriteChar = null;
+    let usbDevice = null;
+    let usbEndpointOut = null;
 
     const statusBox = document.getElementById('statusBox');
-    const btnScan = document.getElementById('btnScan');
+    const btnScanBLE = document.getElementById('btnScanBLE');
+    const btnScanUSB = document.getElementById('btnScanUSB');
     const btnPrint = document.getElementById('btnPrint');
     const printContent = document.getElementById('printContent');
     const qrContent = document.getElementById('qrContent');
@@ -101,8 +118,30 @@ TOTAL:                  S/ 15.00</textarea>
       '49535343-fe7d-4ae5-8fa9-9fafd205e455'
     ];
 
-    btnScan.addEventListener('click', async () => {
+    async function disconnectCurrent() {
+      if (bleDevice && bleDevice.gatt.connected) {
+        bleDevice.gatt.disconnect();
+      }
+      if (usbDevice && usbDevice.opened) {
+        try { await usbDevice.close(); } catch (_) {}
+      }
+      connectionType = null;
+      bleDevice = null;
+      bleWriteChar = null;
+      usbDevice = null;
+      usbEndpointOut = null;
+      btnPrint.disabled = true;
+    }
+
+    // OPCIÓN A: Conectar por Bluetooth (Web Bluetooth API)
+    btnScanBLE.addEventListener('click', async () => {
+      if (!navigator.bluetooth) {
+        statusBox.textContent = "Error: Este navegador no soporta Web Bluetooth (usa Chrome/Edge por HTTPS).";
+        return;
+      }
+
       try {
+        await disconnectCurrent();
         statusBox.textContent = "Abriendo escáner Bluetooth...";
         statusBox.classList.remove('connected');
 
@@ -114,11 +153,13 @@ TOTAL:                  S/ 15.00</textarea>
         statusBox.textContent = `Conectando a ${device.name || 'Dispositivo'}...`;
 
         device.addEventListener('gattserverdisconnected', () => {
-          connectedDevice = null;
-          writeCharacteristic = null;
-          btnPrint.disabled = true;
-          statusBox.textContent = "Estado: Impresora desconectada";
-          statusBox.classList.remove('connected');
+          if (connectionType === 'ble') {
+            connectionType = null;
+            bleWriteChar = null;
+            btnPrint.disabled = true;
+            statusBox.textContent = "Estado: Bluetooth desconectado";
+            statusBox.classList.remove('connected');
+          }
         });
 
         const server = await device.gatt.connect();
@@ -127,9 +168,7 @@ TOTAL:                  S/ 15.00</textarea>
         let foundChar = null;
         for (const service of services) {
           const chars = await service.getCharacteristics();
-          foundChar = chars.find(
-            c => c.properties.write || c.properties.writeWithoutResponse
-          );
+          foundChar = chars.find(c => c.properties.write || c.properties.writeWithoutResponse);
           if (foundChar) break;
         }
 
@@ -137,50 +176,105 @@ TOTAL:                  S/ 15.00</textarea>
           throw new Error("No se encontró característica de escritura BLE.");
         }
 
-        connectedDevice = device;
-        writeCharacteristic = foundChar;
+        bleDevice = device;
+        bleWriteChar = foundChar;
+        connectionType = 'ble';
         btnPrint.disabled = false;
-        statusBox.textContent = `Conectada a: ${device.name || device.id}`;
+        statusBox.textContent = `Conectada vía Bluetooth: ${device.name || device.id}`;
         statusBox.classList.add('connected');
 
       } catch (error) {
         console.error(error);
-        statusBox.textContent = `Error: ${error.message}`;
+        statusBox.textContent = `Error Bluetooth: ${error.message}`;
       }
     });
 
-    /**
-     * Genera la secuencia de bytes ESC/POS nativa para imprimir un Código QR
-     * @param {string} data - Texto o URL a codificar
-     * @param {number} moduleSize - Tamaño de cada punto (1 a 16, recomendado 6 u 8)
-     */
+    // OPCIÓN B: Conectar por Cable USB (WebUSB API)
+    btnScanUSB.addEventListener('click', async () => {
+      if (!navigator.usb) {
+        statusBox.textContent = "Error: Este navegador no soporta WebUSB (usa Chrome o Edge).";
+        return;
+      }
+
+      try {
+        await disconnectCurrent();
+        statusBox.textContent = "Selecciona la impresora en la ventana USB...";
+        statusBox.classList.remove('connected');
+
+        const device = await navigator.usb.requestDevice({ filters: [] });
+
+        await device.open();
+        if (device.configuration === null) {
+          await device.selectConfiguration(1);
+        }
+
+        let foundInterface = null;
+        let foundEndpoint = null;
+
+        for (const iface of device.configuration.interfaces) {
+          for (const alt of iface.alternates) {
+            const epOut = alt.endpoints.find(ep => ep.direction === 'out');
+            if (epOut) {
+              foundInterface = iface.interfaceNumber;
+              foundEndpoint = epOut.endpointNumber;
+              break;
+            }
+          }
+          if (foundEndpoint !== null) break;
+        }
+
+        if (foundEndpoint === null) {
+          throw new Error("No se encontró endpoint de salida USB en este dispositivo.");
+        }
+
+        await device.claimInterface(foundInterface);
+
+        usbDevice = device;
+        usbEndpointOut = foundEndpoint;
+        connectionType = 'usb';
+        btnPrint.disabled = false;
+        statusBox.textContent = `Conectada vía WebUSB: ${device.productName || 'Impresora USB'}`;
+        statusBox.classList.add('connected');
+
+      } catch (error) {
+        console.error(error);
+        statusBox.textContent = `Error WebUSB: ${error.message}`;
+      }
+    });
+
+    // Detectar desconexión física del cable USB
+    if (navigator.usb) {
+      navigator.usb.addEventListener('disconnect', (event) => {
+        if (connectionType === 'usb' && event.device === usbDevice) {
+          connectionType = null;
+          usbDevice = null;
+          usbEndpointOut = null;
+          btnPrint.disabled = true;
+          statusBox.textContent = "Estado: Cable USB desconectado";
+          statusBox.classList.remove('connected');
+        }
+      });
+    }
+
     function buildQrBytes(data, moduleSize = 7) {
       const GS = 0x1D;
       const ESC = 0x1B;
       const encoder = new TextEncoder();
       const dataBytes = encoder.encode(data);
 
-      // Longitud del payload + 3 bytes de cabecera de función (49, 80, 48)
       const storeLen = dataBytes.length + 3;
       const pL = storeLen & 0xFF;
       const pH = (storeLen >> 8) & 0xFF;
 
       const commands = [
-        // Centrar el QR
         new Uint8Array([ESC, 0x61, 0x01]),
-        // 1. Seleccionar modelo de QR: Modelo 2 (0x32)
         new Uint8Array([GS, 0x28, 0x6B, 0x04, 0x00, 0x31, 0x41, 0x32, 0x00]),
-        // 2. Tamaño del módulo (punto)
         new Uint8Array([GS, 0x28, 0x6B, 0x03, 0x00, 0x31, 0x43, moduleSize]),
-        // 3. Nivel de corrección de errores: M (0x31) -> L=48, M=49, Q=50, H=51
         new Uint8Array([GS, 0x28, 0x6B, 0x03, 0x00, 0x31, 0x45, 0x31]),
-        // 4. Almacenar datos en el buffer de la impresora
         new Uint8Array([GS, 0x28, 0x6B, pL, pH, 0x31, 0x50, 0x30]),
         dataBytes,
-        // 5. Imprimir el QR almacenado
         new Uint8Array([GS, 0x28, 0x6B, 0x03, 0x00, 0x31, 0x51, 0x30]),
-        // Volver a alinear a la izquierda y salto de línea
-        new Uint8Array([ESC, 0x61, 0x00, 0x0A])
+        new Uint8Array([ESC, 0x61, 0x00])
       ];
 
       const total = commands.reduce((sum, arr) => sum + arr.length, 0);
@@ -195,31 +289,27 @@ TOTAL:                  S/ 15.00</textarea>
 
     function encodeEscPosPayload(text, qrText) {
       const ESC = 0x1B;
-      const GS = 0x1D;
-
       const chunks = [];
 
-      // Inicializar impresora y tabla Latin1 (PC850)
       chunks.push(new Uint8Array([ESC, 0x40, ESC, 0x74, 0x02]));
 
-      // Texto principal
-      if (text.trim()) {
-        const bodyBytes = new Uint8Array(text.length + 1);
-        for (let i = 0; i < text.length; i++) {
-          const code = text.charCodeAt(i);
+      const cleanText = text.trimEnd();
+      if (cleanText) {
+        const bodyBytes = new Uint8Array(cleanText.length + 1);
+        for (let i = 0; i < cleanText.length; i++) {
+          const code = cleanText.charCodeAt(i);
           bodyBytes[i] = code <= 0xFF ? code : 0x3F;
         }
-        bodyBytes[text.length] = 0x0A; // Salto de línea final del texto
+        bodyBytes[cleanText.length] = 0x0A;
         chunks.push(bodyBytes);
       }
 
-      // Código QR (si se ingresó texto/URL)
       if (qrText && qrText.trim()) {
         chunks.push(buildQrBytes(qrText.trim(), 7));
       }
 
-      // Avance de papel y corte
-      chunks.push(new Uint8Array([0x0A, 0x0A, 0x0A, GS, 0x56, 0x00]));
+      // Avance fijo de 25 mm (25 mm * 8 puntos/mm = 200 puntos)
+      chunks.push(new Uint8Array([ESC, 0x4A, 200]));
 
       const totalLength = chunks.reduce((acc, c) => acc + c.length, 0);
       const fullBuffer = new Uint8Array(totalLength);
@@ -232,7 +322,7 @@ TOTAL:                  S/ 15.00</textarea>
     }
 
     btnPrint.addEventListener('click', async () => {
-      if (!writeCharacteristic) return;
+      if (!connectionType) return;
 
       const text = printContent.value;
       const qrText = qrContent.value;
@@ -247,16 +337,20 @@ TOTAL:                  S/ 15.00</textarea>
         btnPrint.textContent = "Imprimiendo...";
 
         const escPosBytes = encodeEscPosPayload(text, qrText);
-        const chunkSize = 20;
 
-        for (let i = 0; i < escPosBytes.length; i += chunkSize) {
-          const chunk = escPosBytes.slice(i, i + chunkSize);
-          if (writeCharacteristic.properties.writeWithoutResponse) {
-            await writeCharacteristic.writeValueWithoutResponse(chunk);
-          } else {
-            await writeCharacteristic.writeValue(chunk);
+        if (connectionType === 'ble') {
+          const chunkSize = 20;
+          for (let i = 0; i < escPosBytes.length; i += chunkSize) {
+            const chunk = escPosBytes.slice(i, i + chunkSize);
+            if (bleWriteChar.properties.writeWithoutResponse) {
+              await bleWriteChar.writeValueWithoutResponse(chunk);
+            } else {
+              await bleWriteChar.writeValue(chunk);
+            }
+            await new Promise(resolve => setTimeout(resolve, 15));
           }
-          await new Promise(resolve => setTimeout(resolve, 15));
+        } else if (connectionType === 'usb') {
+          await usbDevice.transferOut(usbEndpointOut, escPosBytes);
         }
 
       } catch (error) {
@@ -264,7 +358,7 @@ TOTAL:                  S/ 15.00</textarea>
         alert("Fallo al enviar datos: " + error.message);
       } finally {
         btnPrint.disabled = false;
-        btnPrint.textContent = "2. Imprimir Ticket + QR";
+        btnPrint.textContent = "Imprimir Ticket + QR";
       }
     });
   </script>
